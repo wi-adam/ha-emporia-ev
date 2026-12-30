@@ -15,6 +15,11 @@ RAW_DIR = Path("tests/library/fixtures/raw")
 OUT_DIR = Path("tests/library/fixtures")
 
 SECRET_KEYS = {
+    "breakerPIN",
+    "deviceName",
+    "displayName",
+    "locationInformation",
+    "latitudeLongitude",
     "IdToken",
     "AccessToken",
     "RefreshToken",
@@ -27,7 +32,15 @@ SECRET_KEYS = {
     "firstName",
     "lastName",
 }
-SERIAL_KEYS = {"deviceGid", "manufacturerDeviceId", "serialNumber", "serial", "customerGid"}
+SERIAL_KEYS = {
+    "loadGid",
+    "parentDeviceGid",
+    "deviceGid",
+    "manufacturerDeviceId",
+    "serialNumber",
+    "serial",
+    "customerGid",
+}
 
 FAKE_TOKEN = "FAKE_TOKEN"
 FAKE_EMAIL = "user@example.com"
@@ -40,9 +53,9 @@ def _scrub(value: Any) -> Any:
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for key, val in value.items():
-            if key in SECRET_KEYS:
+            if key in SECRET_KEYS or key.replace("_", "").lower() == "breakerpin":
                 out[key] = FAKE_EMAIL if "email" in key.lower() else FAKE_TOKEN
-            elif key in SERIAL_KEYS:
+            elif key in SERIAL_KEYS and val is not None:
                 out[key] = FAKE_SERIAL
             else:
                 out[key] = _scrub(val)

@@ -1,46 +1,41 @@
-"""Optimistic-value holder shared by command entities (switch, number).
-
-Anti-flicker contract: on command success set an optimistic value + timestamp;
-within the grace window return it even if the coordinator still reports the
-pre-command state (cloud propagation lag); once the coordinator agrees OR the
-window elapses, release and defer to coordinator data. Never fire an immediate
-refresh — normal coordinator ticks reconcile.
-"""
+"""One pending command per charger, shared by both Home Assistant controls."""
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+import time
 
-from homeassistant.util import dt as dt_util
+from homeassistant.exceptions import HomeAssistantError
+
+from .const import OPTIMISTIC_GRACE_SECONDS
 
 
-class OptimisticState[T]:
-    """Holds an optimistic value through a short grace window."""
+@dataclass(frozen=True)
+class Settings:
+    enabled: bool
+    amps: int
 
-    def __init__(self, grace: timedelta) -> None:
-        self._grace = grace
-        self._pending: T | None = None
-        self._set_at: datetime | None = None
-        self._has_pending = False
 
-    def set(self, value: T, *, now: datetime | None = None) -> None:
-        self._pending = value
-        self._set_at = now or dt_util.utcnow()
-        self._has_pending = True
+@dataclass(frozen=True)
+class PendingCommand:
+    """A successful PUT awaiting a matching read from Emporia."""
 
-    def clear(self) -> None:
-        self._pending = None
-        self._set_at = None
-        self._has_pending = False
+    previous: Settings
+    target: Settings
+    sent: float
 
-    def value(self, *, coordinator_value: T, now: datetime | None = None) -> T:
-        if not self._has_pending or self._set_at is None:
-            return coordinator_value
-        now = now or dt_util.utcnow()
-        if now - self._set_at >= self._grace:
-            self.clear()
-            return coordinator_value
-        if coordinator_value == self._pending:
-            self.clear()
-            return coordinator_value
-        return self._pending  # type: ignore[return-value]
+    @property
+    def expired(self) -> bool:
+        return time.monotonic() - self.sent >= OPTIMISTIC_GRACE_SECONDS
+
+    def merge(self, observed: Settings, *, enabled: bool | None, amps: int | None) -> Settings:
+        """Preserve prior intent through propagation lag without overriding a stop."""
+        if enabled is False:
+            return Settings(False, min(observed.amps, self.target.amps))
+        if self.expired or observed.amps not in (self.previous.amps, self.target.amps):
+            raise HomeAssistantError("Charger changed or did not confirm. Wait for a new poll")
+        if amps is not None:
+            if self.target.enabled and not observed.enabled:
+                raise HomeAssistantError("Charger is off or start is still pending")
+            return Settings(self.target.enabled and observed.enabled, amps)
+        return Settings(True, self.target.amps)

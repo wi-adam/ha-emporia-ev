@@ -70,7 +70,7 @@
           "adaptive": "Adaptive polling (faster while charging)",
           "idle_interval": "Idle poll interval (seconds)",
           "charging_interval": "Charging poll interval (seconds)",
-          "default_amps": "Default charge rate (A)"
+          "allow_control": "Enable charging switch and current adjustments"
         }
       }
     }

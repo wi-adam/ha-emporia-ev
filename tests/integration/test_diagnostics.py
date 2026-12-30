@@ -33,12 +33,14 @@ async def test_diagnostics_redacts_secrets(
     assert diag["entry"]["data"]["password"] == "**REDACTED**"
     assert diag["entry"]["data"]["username"] == "**REDACTED**"
     assert diag["entry"]["data"]["refresh_token"] == "**REDACTED**"
+    for identifier in ("acct-42", "chg-1", "SN-chg-1", "Garage", "user@example.com"):
+        assert identifier not in str(diag)
     assert "chargers" in diag
     assert "status" in diag
-    assert diag["status"]["chg-1"]["charge_rate_amps"] == 32
+    assert diag["status"]["charger_1"]["charge_rate_amps"] == 32
     # Charger name (can be a street-address-like label) and serial must be redacted.
-    assert diag["chargers"]["chg-1"]["name"] == "**REDACTED**"
-    assert diag["chargers"]["chg-1"]["serial"] == "**REDACTED**"
+    assert diag["chargers"]["charger_1"]["name"] == "**REDACTED**"
+    assert diag["chargers"]["charger_1"]["serial"] == "**REDACTED**"
 
 
 async def test_diagnostics_redacts_social_entry_secrets(
@@ -46,7 +48,7 @@ async def test_diagnostics_redacts_social_entry_secrets(
 ) -> None:
     """An OAuth entry's refresh token is a live credential for weeks.
 
-    The title is emitted unredacted, so it must never carry the email either.
+    The entry title must not carry an email either.
     """
     entry = await _setup(hass, mock_client, social_config_entry)
     diag = await async_get_config_entry_diagnostics(hass, entry)

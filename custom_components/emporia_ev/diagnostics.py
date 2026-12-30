@@ -11,6 +11,9 @@ from homeassistant.core import HomeAssistant
 from . import EmporiaConfigEntry
 
 TO_REDACT = {
+    "account_id",
+    "breakerPIN",
+    "id",
     "username",
     "password",
     "email",
@@ -32,17 +35,22 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     """Return redacted diagnostics for a config entry."""
     coordinator = entry.runtime_data
-    status = {cid: _dump(s) for cid, s in (coordinator.data or {}).items()}
-    chargers = {cid: _dump(c) for cid, c in coordinator.chargers.items()}
-    vehicles = {cid: _dump(v) for cid, v in coordinator.vehicles.items()}
+    keys = sorted(
+        set(coordinator.chargers) | set(coordinator.data or {}) | set(coordinator.vehicles)
+    )
+    labels = {cid: f"charger_{i}" for i, cid in enumerate(keys, 1)}
+
+    def anonymize(items: dict[str, Any]) -> dict[str, Any]:
+        return {labels[cid]: _dump(obj) for cid, obj in items.items()}
+
     return {
         "entry": {
-            "title": entry.title,
+            "title": "Emporia",
             "version": entry.version,
             "data": async_redact_data(dict(entry.data), TO_REDACT),
             "options": dict(entry.options),
         },
-        "chargers": async_redact_data(chargers, TO_REDACT),
-        "status": async_redact_data(status, TO_REDACT),
-        "vehicles": async_redact_data(vehicles, TO_REDACT),
+        "chargers": async_redact_data(anonymize(coordinator.chargers), TO_REDACT),
+        "status": async_redact_data(anonymize(coordinator.data or {}), TO_REDACT),
+        "vehicles": async_redact_data(anonymize(coordinator.vehicles), TO_REDACT),
     }

@@ -23,15 +23,13 @@ AUTH_METHOD_OAUTH = "oauth"
 CONF_IDLE_INTERVAL = "idle_interval"
 CONF_CHARGING_INTERVAL = "charging_interval"
 CONF_ADAPTIVE = "adaptive"
-CONF_DEFAULT_AMPS = "default_amps"
+CONF_ALLOW_CONTROL = "allow_control"
 
 # Defaults
 DEFAULT_IDLE_INTERVAL = 30  # seconds
 DEFAULT_CHARGING_INTERVAL = 15  # seconds
 DEFAULT_ADAPTIVE = True
 DEFAULT_MIN_AMPS = 6
-DEFAULT_MAX_AMPS = 48
-DEFAULT_AMPS = 32
 
 # Adaptive-interval hysteresis: relax to idle only after N non-charging polls.
 RELAX_AFTER_N = 2

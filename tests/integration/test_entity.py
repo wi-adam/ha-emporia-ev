@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict, is_dataclass
+
 from homeassistant.core import HomeAssistant
 
 from custom_components.emporia_ev.const import DOMAIN
@@ -33,10 +35,13 @@ async def test_entity_identity_and_device(
 
     assert entity.unique_id == "SN-chg-1_charging"
     assert entity.has_entity_name is True
-    assert (DOMAIN, "SN-chg-1") in entity.device_info["identifiers"]
-    assert entity.device_info["name"] == "Garage"
-    assert entity.device_info["manufacturer"] == "Emporia"
-    assert entity.device_info["model"] == "EV-100"
+    info = entity.device_info
+    if is_dataclass(info):  # Core 2026.12 uses a dataclass
+        info = asdict(info)
+    assert (DOMAIN, "SN-chg-1") in info["identifiers"]
+    assert info["name"] == "Garage"
+    assert info["manufacturer"] == "Emporia"
+    assert info["model"] == "EV-100"
     assert entity.available is True
 
 

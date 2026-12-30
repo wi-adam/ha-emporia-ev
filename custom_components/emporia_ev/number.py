@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+import math
 
 from homeassistant.components.number import NumberDeviceClass, NumberEntity, NumberMode
 from homeassistant.const import EntityCategory, UnitOfElectricCurrent
@@ -12,12 +12,10 @@ from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import EmporiaConfigEntry
-from .client import EmporiaError
-from .const import DEFAULT_MAX_AMPS, DEFAULT_MIN_AMPS, KEY_CHARGE_RATE, OPTIMISTIC_GRACE_SECONDS
+from .const import DEFAULT_MIN_AMPS, KEY_CHARGE_RATE
 from .coordinator import EmporiaDataUpdateCoordinator
 from .dynamic import async_setup_charger_platform
 from .entity import EmporiaBaseEntity
-from .optimistic import OptimisticState
 
 
 async def async_setup_entry(
@@ -44,37 +42,34 @@ class EmporiaChargeRateNumber(EmporiaBaseEntity, NumberEntity):
 
     def __init__(self, coordinator: EmporiaDataUpdateCoordinator, charger_id: str) -> None:
         super().__init__(coordinator, charger_id, KEY_CHARGE_RATE)
-        charger = coordinator.chargers[charger_id]
-        self._attr_native_min_value = (
-            charger.min_amps if charger.min_amps is not None else DEFAULT_MIN_AMPS
-        )
-        self._attr_native_max_value = (
-            charger.max_amps if charger.max_amps is not None else DEFAULT_MAX_AMPS
-        )
-        self._optimistic: OptimisticState[float] = OptimisticState(
-            grace=timedelta(seconds=OPTIMISTIC_GRACE_SECONDS)
-        )
+
+    @property
+    def _limits(self) -> tuple[int, int] | None:
+        return self.status.limits(self.charger) if self.status else None
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._limits is not None
+
+    @property
+    def native_min_value(self) -> float:
+        return limits[0] if (limits := self._limits) else DEFAULT_MIN_AMPS
+
+    @property
+    def native_max_value(self) -> float:
+        return limits[1] if (limits := self._limits) else DEFAULT_MIN_AMPS
+
+    @property
+    def assumed_state(self) -> bool:
+        return self._charger_id in self.coordinator.pending
 
     @property
     def native_value(self) -> float | None:
-        status = self.status
-        if status is None:
-            return None
-        return self._optimistic.value(coordinator_value=float(status.charge_rate_amps))
+        if pending := self.coordinator.pending.get(self._charger_id):
+            return pending.target.amps
+        return self.status.charge_rate_amps if self.status else None
 
     async def async_set_native_value(self, value: float) -> None:
-        status = self.status
-        prior = float(status.charge_rate_amps) if status is not None else value
-        enabled = status.enabled if status is not None else True
-        amps = round(value)
-        self._optimistic.set(float(amps))
-        self.async_write_ha_state()
-        try:
-            await self.coordinator.client.async_set_charger(
-                self._charger_id, enabled=enabled, charge_rate_amps=amps
-            )
-        except EmporiaError as err:
-            self._optimistic.set(prior)
-            self.async_write_ha_state()
-            self._optimistic.clear()
-            raise HomeAssistantError(f"Failed to set charge rate: {err}") from err
+        if not math.isfinite(value) or value != int(value):
+            raise HomeAssistantError("Charge rate must be whole amps")
+        await self.coordinator.async_command(self._charger_id, amps=int(value))

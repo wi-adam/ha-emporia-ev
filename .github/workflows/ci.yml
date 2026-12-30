@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.14"
           cache: pip
       - run: python -m pip install --upgrade pip
       - run: pip install -e ".[dev]"
@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.14"
           cache: pip
       - run: python -m pip install --upgrade pip
       - run: pip install -e ".[dev]"
@@ -46,17 +46,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.14"
           cache: pip
       - run: python -m pip install --upgrade pip
       - run: pip install -e ".[dev]"
       - name: pytest
-        run: |
-          set +e
-          pytest -q
-          code=$?
-          if [ "$code" -eq 5 ]; then
-            echo "::warning::No tests collected yet — tolerating (exit 5)."
-            exit 0
-          fi
-          exit $code
+        run: python -m pytest -q

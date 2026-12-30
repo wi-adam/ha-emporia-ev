@@ -5,7 +5,7 @@ Key fixture values (verified 2026-07-20):
     deviceGid: "1111111111" (string in fixture)
     model: "VVDN01"
     manufacturerDeviceId: "1111111111"
-    locationProperties.deviceName: "701 Zephyr"
+    locationProperties.deviceName: "Garage"
     evCharger.maxChargingRate: 40
     evCharger.chargerOn: true
     evCharger.chargingRate: 40
@@ -62,7 +62,7 @@ def test_charger_from_device_real_fixture() -> None:
     # Non-empty identity fields
     assert charger.id  # "1111111111"
     assert charger.serial  # "1111111111"
-    assert charger.name  # "701 Zephyr"
+    assert charger.name  # "Garage"
 
     # Exact values from fixture
     assert charger.model == "VVDN01"
@@ -71,7 +71,7 @@ def test_charger_from_device_real_fixture() -> None:
 
 
 def test_charger_from_device_fallback_when_no_max_charging_rate() -> None:
-    """Charger falls back to 48 A max / 6 A min when evCharger sub-dict has no rate."""
+    """Charger has no maximum and a 6 A minimum when evCharger sub-dict has no rate."""
     device = {
         "deviceGid": 42,
         "model": "EVSE",
@@ -84,7 +84,7 @@ def test_charger_from_device_fallback_when_no_max_charging_rate() -> None:
     assert charger.name == "Garage"
     assert charger.model == "EVSE"
     assert charger.serial == "SN-1"
-    assert charger.max_amps == 48  # default
+    assert charger.max_amps is None  # default
     assert charger.min_amps == 6  # default
 
 
@@ -95,7 +95,7 @@ def test_charger_from_device_fallback_when_no_ev_charger_key() -> None:
         "model": "UNKNOWN",
     }
     charger = Charger.from_device(device)
-    assert charger.max_amps == 48
+    assert charger.max_amps is None
     assert charger.min_amps == 6
     # Name falls back to model since locationProperties absent
     assert charger.name == "UNKNOWN"
@@ -125,12 +125,12 @@ def test_charger_status_from_real_fixture() -> None:
     assert status.charge_rate_amps == 40  # chargingRate: 40
     assert status.plugged_in is False  # icon: "CarNotConnected"
     assert status.charging_state == STATE_NOT_PLUGGED_IN
-    assert status.power_w == 0.0  # not in status payload
-    assert status.energy_kwh == 0.0  # not in status payload
+    assert status.power_w is None  # not in status payload
+    assert status.energy_kwh is None  # not in status payload
 
 
 def test_charger_status_state_charging() -> None:
-    """STATE_CHARGING when chargerOn=True, chargingRate>0, icon != CarNotConnected."""
+    """Explicit charging icon is a hint until the coordinator merges power."""
     evc = {
         "chargerOn": True,
         "chargingRate": 40,
@@ -183,12 +183,12 @@ def test_charger_status_state_not_plugged_in_explicit() -> None:
     assert status.charging_state == STATE_NOT_PLUGGED_IN
 
 
-def test_charger_status_power_and_energy_always_zero() -> None:
-    """power_w and energy_kwh are always 0.0 — coordinator fills them later."""
+def test_charger_status_power_and_energy_unknown_before_usage() -> None:
+    """power_w and energy_kwh are unknown initially — coordinator fills them later."""
     evc = {"chargerOn": True, "chargingRate": 32, "icon": "Charging", "faultText": None}
     status = ChargerStatus.from_evcharger(evc)
-    assert status.power_w == 0.0
-    assert status.energy_kwh == 0.0
+    assert status.power_w is None
+    assert status.energy_kwh is None
 
 
 # ---------------------------------------------------------------------------

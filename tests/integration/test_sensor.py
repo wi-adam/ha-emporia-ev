@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
 from homeassistant.components.sensor import SensorStateClass
@@ -66,7 +67,6 @@ async def test_power_energy_status_sensors(
 async def test_vehicle_battery_absent_when_no_vehicle(
     hass: HomeAssistant, mock_client, mock_config_entry
 ) -> None:
-    mock_client.async_get_vehicles.return_value = {}
     await _setup(hass, mock_client, mock_config_entry)
     assert hass.states.get("sensor.garage_vehicle_battery") is None
 
@@ -74,8 +74,8 @@ async def test_vehicle_battery_absent_when_no_vehicle(
 async def test_vehicle_battery_present_when_linked(
     hass: HomeAssistant, mock_client, mock_config_entry
 ) -> None:
-    mock_client.async_get_vehicles.return_value = {
-        "chg-1": Vehicle(battery_pct=64, charging_state="charging")
+    mock_client.async_get_charger_status.return_value = {
+        "chg-1": replace(make_status(), vehicle=Vehicle(battery_pct=64, charging_state="charging"))
     }
     await _setup(hass, mock_client, mock_config_entry)
     veh = hass.states.get("sensor.garage_vehicle_battery")

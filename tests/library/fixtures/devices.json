@@ -26,7 +26,7 @@
       "deviceGid": "1111111111",
       "devices": [],
       "evCharger": {
-        "breakerPIN": "5426",
+        "breakerPIN": "FAKE_TOKEN",
         "chargerOn": true,
         "chargingRate": 40,
         "debugCode": "011",
@@ -36,7 +36,7 @@
         "icon": "CarNotConnected",
         "iconDetailText": "Charger will start charging when connected to a vehicle.",
         "iconLabel": "Ready",
-        "loadGid": 386601,
+        "loadGid": "1111111111",
         "loadManagementEnabled": false,
         "maxChargingRate": 40,
         "message": "Ready",
@@ -47,15 +47,10 @@
       "locationProperties": {
         "billingCycleStartDay": 1,
         "deviceGid": "1111111111",
-        "deviceName": "701 Zephyr",
-        "displayName": "701 Zephyr",
-        "latitudeLongitude": {
-          "latitude": 37.81288121201189,
-          "longitude": -122.29854445265124
-        },
-        "locationInformation": {
-          "primaryVehicleBrand": "Hyundai"
-        },
+        "deviceName": "Garage",
+        "displayName": "FAKE_TOKEN",
+        "latitudeLongitude": "FAKE_TOKEN",
+        "locationInformation": "FAKE_TOKEN",
         "peakDemandDollarPerKw": null,
         "timeZone": "America/Los_Angeles",
         "usageCentPerKwHour": 13.2,

@@ -18,8 +18,8 @@ from custom_components.emporia_ev.client.oauth import AUTHORIZE_URL, TOKEN_URL
 from custom_components.emporia_ev.config_flow import EmporiaOAuth2Implementation
 from custom_components.emporia_ev.const import (
     CONF_ADAPTIVE,
+    CONF_ALLOW_CONTROL,
     CONF_CHARGING_INTERVAL,
-    CONF_DEFAULT_AMPS,
     CONF_IDLE_INTERVAL,
     DOMAIN,
 )
@@ -436,6 +436,7 @@ async def test_user_flow_success(hass: HomeAssistant) -> None:
     assert result["result"].unique_id == "acct-42"
     assert result["data"]["account_id"] == "acct-42"
     assert result["data"]["refresh_token"] == "refresh-abc"
+    assert "password" not in result["data"]
 
 
 async def test_user_flow_bad_credentials(hass: HomeAssistant) -> None:
@@ -571,7 +572,7 @@ async def test_reauth_updates_entry_in_place(hass: HomeAssistant) -> None:
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
-    assert entry.data["password"] == "newpass"
+    assert "password" not in entry.data
     assert entry.data["refresh_token"] == "new-token"
 
 
@@ -621,13 +622,13 @@ async def test_options_flow(hass: HomeAssistant) -> None:
                 CONF_IDLE_INTERVAL: 60,
                 CONF_CHARGING_INTERVAL: 10,
                 CONF_ADAPTIVE: False,
-                CONF_DEFAULT_AMPS: 40,
+                CONF_ALLOW_CONTROL: True,
             },
         )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options[CONF_IDLE_INTERVAL] == 60
     assert entry.options[CONF_ADAPTIVE] is False
-    assert entry.options[CONF_DEFAULT_AMPS] == 40
+    assert entry.options[CONF_ALLOW_CONTROL] is True
 
 
 async def test_reauth_confirm_passes_username_placeholder(hass: HomeAssistant) -> None:

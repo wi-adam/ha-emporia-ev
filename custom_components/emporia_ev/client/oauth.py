@@ -113,6 +113,8 @@ async def async_revoke(session: aiohttp.ClientSession, refresh_token: str) -> No
     so the call site catches transport errors too.
     """
     payload = {"token": refresh_token, "client_id": CLIENT_ID}
-    async with session.post(REVOKE_URL, data=payload) as resp:
+    async with session.post(
+        REVOKE_URL, data=payload, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=12)
+    ) as resp:
         if resp.status != 200:
             raise EmporiaError(f"token revoke rejected: {resp.status}")

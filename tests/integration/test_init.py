@@ -126,10 +126,10 @@ async def test_remove_social_entry_revokes_refresh_token(
 
 
 @pytest.mark.asyncio
-async def test_remove_password_entry_does_not_revoke(
+async def test_remove_password_entry_revokes_token(
     hass: HomeAssistant, mock_config_entry: MagicMock
 ) -> None:
-    """A password entry has no hosted-UI token, so there is nothing to revoke."""
+    """Try to revoke refresh tokens from either sign-in flow."""
     from custom_components.emporia_ev import async_remove_entry
 
     with (
@@ -141,7 +141,7 @@ async def test_remove_password_entry_does_not_revoke(
     ):
         await async_remove_entry(hass, mock_config_entry)
 
-    revoke.assert_not_called()
+    assert revoke.await_args.args[1] == "refresh-abc"
 
 
 @pytest.mark.asyncio

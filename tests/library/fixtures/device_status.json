@@ -9,7 +9,7 @@
   ],
   "evChargers": [
     {
-      "breakerPIN": "5426",
+      "breakerPIN": "FAKE_TOKEN",
       "chargerOn": true,
       "chargingRate": 40,
       "debugCode": "011",
@@ -19,7 +19,7 @@
       "icon": "CarNotConnected",
       "iconDetailText": "Charger will start charging when connected to a vehicle.",
       "iconLabel": "Ready",
-      "loadGid": 386601,
+      "loadGid": "1111111111",
       "loadManagementEnabled": false,
       "maxChargingRate": 40,
       "message": "Ready",
@@ -32,7 +32,7 @@
       "energyManagementOverridden": false,
       "energyManagementText": null,
       "excessGenerationEnabled": false,
-      "loadGid": 386601,
+      "loadGid": "1111111111",
       "nextScheduledEventText": null,
       "peakDemandEnabled": false,
       "schedulesEnabled": false,

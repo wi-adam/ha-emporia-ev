@@ -1,10 +1,10 @@
 # Emporia EV Charger: Home Assistant Integration
 
-[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-%245-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/eunanibus)
-
-A custom HACS integration that brings your Emporia Level 2 EV charger into
-Home Assistant: start and stop charging, set the charge rate, monitor power
-draw and status, and wire everything into your automations.
+This fork of [Eunanibus/ha-emporia-ev](https://github.com/Eunanibus/ha-emporia-ev)
+starts in **monitoring-only mode**. After checking the readings, you can enable
+the charging switch and charge-rate control in the integration options.
+Use Emporia for breaker settings and load management. Cloud readings can lag,
+and commands from the Emporia app can race with Home Assistant.
 
 > **Cloud-only.** The Emporia charger has no local API. This integration
 > connects to `api.emporiaenergy.com` using the same AWS Cognito credentials
@@ -25,22 +25,25 @@ draw and status, and wire everything into your automations.
 - [Reauthorisation](#reauthorisation)
 - [Multiple accounts](#multiple-accounts)
 - [Troubleshooting](#troubleshooting)
-- [Links](#links)
+- [Verification](#verification)
+- [Credits](#credits)
 
 ## Requirements
 
-- Home Assistant 2024.8 or later
+- Home Assistant Core 2026.12.4 is the target version for this fork.
 - [HACS](https://hacs.xyz) installed
 - An Emporia Energy account with at least one EV charger linked
 
 ## 📦 Installation (HACS)
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Eunanibus&repository=ha-emporia-ev&category=integration)
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=wi-adam&repository=ha-emporia-ev&category=integration)
+
+Verify a recent Home Assistant backup that includes configuration and custom integrations. Use the fork’s `main` branch until there is a fork release.
 
 1. Install [HACS](https://hacs.xyz/) if you don't have it already.
 2. Click the button above to open this repository in HACS, or add it
    manually: **HACS → ⋮ → Custom repositories**, paste
-   `https://github.com/Eunanibus/ha-emporia-ev`, category **Integration**, **Add**.
+   `https://github.com/wi-adam/ha-emporia-ev`, category **Integration**, **Add**.
 3. Search for **Emporia EV Charger** and click **Download**.
 4. **Restart Home Assistant.**
 5. Add the integration via **Settings → Devices & Services → Add Integration**
@@ -49,14 +52,14 @@ draw and status, and wire everything into your automations.
 ## Features
 
 - 🔌 **One login → all chargers** auto-discovered, each as its own device
-- 🎛️ **Charging switch:** start/stop, optimistic (responds instantly)
+- 🎛️ **Charging switch:** optional start and stop with a status check before each command
 - 🎚️ **Charge-rate slider:** amperage, min/max read from the charger
 - 📊 **Power / Energy / Status** sensors + a **Plugged-in** binary sensor
 - 🚗 **Vehicle battery** sensor when a vehicle is linked in the Emporia app
 - 🔁 **Adaptive polling:** faster while charging, relaxes when idle (configurable)
 - 🔑 **Sign in three ways:** email and password, Sign in with Google, or Sign in with Apple
 - 🔐 **Reauth-in-place** on token expiry; refresh token persisted across restarts
-- ⚡ **Async throughout:** one batched cloud call per poll cycle, with retry on transient blips
+- ⚡ **Async throughout:** one status read and one usage read per normal poll
 
 ## Configuration
 
@@ -73,7 +76,7 @@ Emporia app:
 | **Sign in with Google** | Emporia's own sign-in page opens in your browser        |
 
 Once authenticated, a device is created for each EV charger on the account and
-all entities are registered immediately.
+the monitoring entities are registered. The control option applies to all chargers on this account.
 
 ### Email and password
 
@@ -83,8 +86,10 @@ all entities are registered immediately.
 | **Password** | Your Emporia account password |
 
 The integration authenticates via AWS Cognito (same credentials as the Emporia
-app). Tokens are refreshed automatically; you should rarely need to sign in
-again.
+app). New entries store the username and refresh token. The password is
+used for sign-in and discarded. Reauthenticating an older entry removes
+its previously saved password. Protect your configuration and backups. Even
+in monitoring mode the account token can grant control at the provider.
 
 ### Google and Apple sign-in
 
@@ -106,10 +111,7 @@ it is the same mechanism every cloud integration in Home Assistant uses.
 If you have not used My Home Assistant in that browser before, it asks once for
 your instance address and remembers it.
 
-Google and Apple accounts store no password, so they cannot re-authenticate
-silently the way an email-and-password account does.
-Expect to repeat the browser step roughly monthly. See
-[Reauthorisation](#reauthorisation).
+When the refresh token expires, repeat the browser sign-in.
 
 Apple sign-in is implemented but has not been tested against a real
 Apple-linked Emporia account, because no such account was available. The
@@ -125,8 +127,8 @@ All entity names are device-relative (`has_entity_name = True`).
 
 | Platform        | Entity                   | Example entity ID                  | Description                                                                                                                                                                                                                 |
 | --------------- | ------------------------ | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `switch`        | **Charging**             | `switch.<name>_charging`           | Enable or disable charging. Uses optimistic state: the UI updates immediately and reconciles with the next cloud poll.                                                                                                      |
-| `number`        | **Charge rate**          | `number.<name>_charge_rate`        | Amperage slider. Min/max are read from the charger (fallback: 6-48 A). Shown in the Configuration category.                                                                                                                 |
+| `switch`        | **Charging**             | `switch.<name>_charging`           | Enable or disable charging. HA marks requested settings as assumed after a successful write until a poll confirms them.                                                                                                      |
+| `number`        | **Charge rate**          | `number.<name>_charge_rate`        | Amperage slider. Unavailable without a verified current range. Shown in the Configuration category.                                                                                                                 |
 | `sensor`        | **Power**                | `sensor.<name>_power`              | Charging power in **W**. This is the primary energy-monitoring signal. Derived from the Emporia 1-minute energy bucket (kWh x 60 x 1 000), so it is an _average_ over the last ~1 minute, not a true instantaneous reading. |
 | `sensor`        | **Energy (last minute)** | `sensor.<name>_energy_last_minute` | kWh consumed in the most recent 1-minute window. Resets each minute. Not a lifetime total and not suitable as a direct Energy-dashboard source. Useful for at-a-glance display and automations.                             |
 | `sensor`        | **Status**               | `sensor.<name>_status`             | Enum: `charging` / `plugged_in_idle` / `not_plugged_in` / `error`.                                                                                                                                                          |
@@ -138,14 +140,22 @@ All entity names are device-relative (`has_entity_name = True`).
 After setup, click **Configure** on the integration card to adjust polling and
 default behaviour.
 
-![Emporia EV Charger options dialog: adaptive polling toggle, idle and charging poll intervals, and default charge rate](docs/images/options.png)
-
-| Option                     | Default | Description                                                                                                                                                     |
-| -------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Option | Default | Behavior |
+| --- | --- | --- |
+| **Enable charging switch and current adjustments** | Off | Expose both controls and allow writes. |
 | **Idle poll interval**     | 30 s    | How often to poll when not charging.                                                                                                                            |
 | **Charging poll interval** | 15 s    | How often to poll while a session is active (faster refresh for live power data).                                                                               |
 | **Adaptive polling**       | Enabled | Automatically switches between the two intervals based on charging state, with hysteresis to avoid rapid toggling. Disable to always poll at the idle interval. |
-| **Default charge rate**    | 32 A    | The amperage applied when the Charging switch is turned on and no prior rate is known.                                                                          |
+
+Home Assistant checks the latest status before every write. The two controls
+share one pending command per charger. The next successful polls reconcile
+both fields, dropping unconfirmed values on the first poll after 45 seconds.
+A failed write is never replayed automatically. Check the Emporia app after
+a timeout before trying again.
+
+Power is a one-minute average. Missing usage appears as unknown. A nonzero
+setpoint alone cannot establish charging. A disconnected charger or rate
+limit makes affected entities unavailable until the next successful poll.
 
 ## Energy Dashboard
 
@@ -244,20 +254,10 @@ toolbar:
 
 ## Reauthorisation
 
-A hub added with an email and password re-authenticates silently when its refresh token expires.
-The integration performs a full login using the stored credentials and continues without any prompt.
-A reauth notification appears only if the stored password stops working, for example because it was changed in the Emporia app.
-In that case Home Assistant asks for the updated password: one field, no browser needed.
-
-A hub added with Google or Apple sign-in cannot do that, because no password is
-stored to log in with.
-When its refresh token expires, Home Assistant raises a reauthentication
-notification and you repeat the browser step.
-Emporia's refresh tokens last 30 days by default, so expect this roughly
-monthly. The exact lifetime is configured on Emporia's side and cannot be read
-from outside.
-
-The config entry and all associated entities are preserved through reauthorisation; no re-setup is required.
+If Emporia rejects a read with HTTP 401, the integration refreshes the
+token and retries that read once. If the token is rejected, use the Home
+Assistant reauthentication prompt to sign in again with the same account.
+Removing an entry attempts to revoke its refresh token.
 
 ## Multiple accounts
 
@@ -292,22 +292,8 @@ confirm the instance address it has stored.
 
 ### Setup succeeded but no entities appeared
 
-The log will say, with your account number:
-
-```text
-Emporia account 459737 reports no EV chargers; no entities will be created
-```
-
-That means the sign-in worked and the account genuinely has no charger on it.
-The usual cause is signing in with a different Emporia account from the one the
-charger is registered to, which is easy to do with Google or Apple sign-in
-because the browser may already be signed in to another account.
-
-Check which account you landed on: the config entry is titled
-`Emporia (<account number>)`. If it is the wrong one, delete the entry, sign out
-of the wrong account at
-[auth.emporiaenergy.com](https://auth.emporiaenergy.com/logout) or use a private
-window, and add the integration again.
+Check that you signed in with the account that owns the charger.
+Chargers listed only in the status response can appear under their numeric IDs.
 
 ### Entities are unavailable / coordinator fails
 
@@ -331,30 +317,38 @@ one or two poll cycles.
 
 ### Vehicle battery sensor is missing
 
-The `sensor.<name>_vehicle_battery` entity is only created when a vehicle is
-linked to the charger in the Emporia mobile app. Link the vehicle there and
-restart Home Assistant (or reload the integration) to create the entity.
+The battery entity appears when the status response first includes a
+linked vehicle and updates on each poll. The vehicle fields are provisional
+and have only been tested using simulated payloads.
 
 ### Status sensor shows "error"
 
-This indicates the integration received a status string from the API that is
-not in the known set (`charging`, `plugged_in_idle`, `not_plugged_in`). File
-an issue on GitHub with the raw status value from the integration diagnostics.
+Check the fault reported by the Emporia app. Review diagnostics before sharing
+them. Never publish raw cloud captures.
 
-## Links
+## Verification
 
-|     |                                                                                    |
-| --- | ---------------------------------------------------------------------------------- |
-| 📂  | **Repo:** <https://github.com/Eunanibus/ha-emporia-ev>                             |
-| 🐛  | **Issues / feature requests:** <https://github.com/Eunanibus/ha-emporia-ev/issues> |
-| 📦  | **Latest release:** <https://github.com/Eunanibus/ha-emporia-ev/releases/latest>   |
-| ☕  | **Buy me a coffee:** <https://buymeacoffee.com/eunanibus>                          |
+Use Python 3.14 in a fresh virtual environment for the development checks.
+The pytest helper pins Home Assistant 2026.10.4. The separate Green check
+boots Core 2026.12.4 with a new temporary configuration in an isolated
+Linux arm64 container. It reads only the integration directory, disables
+network access and uses simulated responses. Docker needs the pinned image
+locally or internet access for the initial pull.
 
-Pull requests welcome.
+```sh
+python -m pip install -e ".[dev]"
+python -m pytest -q
+ruff check .
+ruff format --check .
+mypy custom_components/emporia_ev
+./scripts/verify_green.sh
+```
 
-If this integration saved you some time, a $5 coffee is a lovely way to say
-thanks (entirely optional, and the integration stays free either way).
-[☕ Buy me a coffee](https://buymeacoffee.com/eunanibus)
+The Green check covers setup, options reload, control ordering, current
+limits, telemetry, token recovery and unload. It does not authenticate with
+Emporia or operate physical equipment.
 
-_Integration maintained by [Eunanibus](https://github.com/Eunanibus). Not
-affiliated with Emporia Energy._
+## Credits
+
+Based on [Eunanibus/ha-emporia-ev v0.1.5](https://github.com/Eunanibus/ha-emporia-ev/tree/v0.1.5).
+This community integration is unaffiliated with Emporia Energy.

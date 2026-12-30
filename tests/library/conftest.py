@@ -21,3 +21,17 @@ async def session() -> AsyncIterator[aiohttp.ClientSession]:
     connector = aiohttp.TCPConnector(resolver=aiohttp.ThreadedResolver())
     async with aiohttp.ClientSession(connector=connector) as client:
         yield client
+
+
+@pytest.fixture(autouse=True)
+def response_stream_writer(monkeypatch):
+    """aioresponses 0.7.9 omits aiohttp 3.14's required stream writer."""
+    from functools import partial
+    from inspect import signature
+    from unittest.mock import Mock
+
+    if "stream_writer" in signature(aiohttp.ClientResponse).parameters:
+        monkeypatch.setattr(
+            "aioresponses.core.ClientResponse",
+            partial(aiohttp.ClientResponse, stream_writer=Mock()),
+        )

@@ -16,7 +16,7 @@ from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-import voluptuous as vol
+import probatio as vol
 
 from .client import (
     AUTHORIZE_URL,
@@ -36,17 +36,14 @@ from .client.auth import CLIENT_ID
 from .const import (
     AUTH_METHOD_OAUTH,
     CONF_ADAPTIVE,
+    CONF_ALLOW_CONTROL,
     CONF_AUTH_METHOD,
     CONF_CHARGING_INTERVAL,
-    CONF_DEFAULT_AMPS,
     CONF_IDLE_INTERVAL,
     CONF_OAUTH_PROVIDER,
     DEFAULT_ADAPTIVE,
-    DEFAULT_AMPS,
     DEFAULT_CHARGING_INTERVAL,
     DEFAULT_IDLE_INTERVAL,
-    DEFAULT_MAX_AMPS,
-    DEFAULT_MIN_AMPS,
     DOMAIN,
 )
 
@@ -57,7 +54,7 @@ USER_SCHEMA = vol.Schema({vol.Required(CONF_USERNAME): str, vol.Required(CONF_PA
 
 async def async_validate_login(
     hass: HomeAssistant, username: str, password: str
-) -> tuple[str, str | None]:
+) -> tuple[str, str]:
     """Validate credentials; return (account_id, refresh_token).
 
     Raises:
@@ -74,6 +71,8 @@ async def async_validate_login(
     await client.authenticate()
     if not client.account_id:
         raise EmporiaError("Emporia API returned no account id (customerGid)")
+    if not auth.refresh_token:
+        raise AuthError("Missing refresh token")
     return client.account_id, auth.refresh_token
 
 
@@ -251,7 +250,6 @@ class EmporiaConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, doma
                     title=f"Emporia ({account_id})",
                     data={
                         CONF_USERNAME: user_input[CONF_USERNAME],
-                        CONF_PASSWORD: user_input[CONF_PASSWORD],
                         "account_id": account_id,
                         "refresh_token": refresh_token,
                     },
@@ -341,8 +339,8 @@ class EmporiaConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, doma
             CONF_OAUTH_PROVIDER: impl.identity_provider,
         }
         # Present for Google, not guaranteed for Apple: it depends on the pool's
-        # IdP attribute mapping. The entry title never carries it, because
-        # diagnostics emit the title unredacted.
+        # IdP attribute mapping. The entry title never carries it, to limit
+        # disclosure outside of config entry storage.
         if email := email_from_id_token(token.get("id_token", "")):
             entry_data[CONF_USERNAME] = email
         return self.async_create_entry(title=f"Emporia ({account_id})", data=entry_data)
@@ -400,14 +398,10 @@ class EmporiaConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, doma
             else:
                 if account_id != self._reauth_entry.unique_id:
                     return self.async_abort(reason="wrong_account")
-                return self._async_update_and_abort(
-                    self._reauth_entry,
-                    {
-                        **self._reauth_entry.data,
-                        CONF_PASSWORD: user_input[CONF_PASSWORD],
-                        "refresh_token": refresh_token,
-                    },
-                )
+                data = dict(self._reauth_entry.data)
+                data.pop(CONF_PASSWORD, None)
+                data["refresh_token"] = refresh_token
+                return self._async_update_and_abort(self._reauth_entry, data)
         return self.async_show_form(
             step_id="reauth_confirm",
             data_schema=vol.Schema({vol.Required(CONF_PASSWORD): str}),
@@ -423,7 +417,7 @@ class EmporiaConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, doma
 
 
 class EmporiaOptionsFlow(OptionsFlow):
-    """Options flow: intervals, adaptive toggle, default amperage."""
+    """Options flow: intervals, adaptive toggle, charger control."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Edit polling and charging options."""
@@ -444,8 +438,8 @@ class EmporiaOptionsFlow(OptionsFlow):
                     default=current.get(CONF_CHARGING_INTERVAL, DEFAULT_CHARGING_INTERVAL),
                 ): vol.All(vol.Coerce(int), vol.Range(min=5, max=3600)),
                 vol.Required(
-                    CONF_DEFAULT_AMPS, default=current.get(CONF_DEFAULT_AMPS, DEFAULT_AMPS)
-                ): vol.All(vol.Coerce(int), vol.Range(min=DEFAULT_MIN_AMPS, max=DEFAULT_MAX_AMPS)),
+                    CONF_ALLOW_CONTROL, default=current.get(CONF_ALLOW_CONTROL, False)
+                ): bool,
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)

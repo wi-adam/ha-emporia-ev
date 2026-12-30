@@ -90,7 +90,13 @@ class EmporiaAuth:
             "X-Amz-Target": "AWSCognitoIdentityProviderService.InitiateAuth",
         }
         try:
-            async with self._session.post(COGNITO_URL, json=payload, headers=headers) as resp:
+            async with self._session.post(
+                COGNITO_URL,
+                json=payload,
+                headers=headers,
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=12),
+            ) as resp:
                 # Cognito replies with Content-Type application/x-amz-json-1.1;
                 # aiohttp's .json() rejects non-application/json unless we opt out
                 # of the content-type check.
@@ -105,6 +111,8 @@ class EmporiaAuth:
                         f"token refresh returned an unexpected body type: {resp.status}"
                     )
                 body: dict[str, Any] = raw
+                if resp.status >= 500 or resp.status == 429:
+                    raise EmporiaConnectionError(f"token service unavailable: {resp.status}")
                 if resp.status != 200:
                     raise AuthError(f"token refresh rejected: {body.get('__type', resp.status)}")
         except (TimeoutError, aiohttp.ClientError) as err:
@@ -115,6 +123,10 @@ class EmporiaAuth:
         if not self._access_token or not self._id_token:
             raise AuthError("token refresh returned no tokens")
         self._expires_at = time.time() + float(result.get("ExpiresIn", 3600))
+
+    def invalidate(self) -> None:
+        """Require a fresh token on the next authenticated call."""
+        self._expires_at = 0.0
 
     async def async_get_access_token(self) -> str:
         """Return a valid access token, refreshing or logging in as needed.

@@ -76,6 +76,7 @@ def _stub_auth() -> AsyncMock:
     auth = AsyncMock()
     auth.async_get_access_token.return_value = "ACCESS"
     # auth_headers is sync — replace with a plain MagicMock so it returns a dict
+    auth.invalidate = MagicMock()
     auth.auth_headers = MagicMock(return_value={"authtoken": "ID"})
     return auth
 
@@ -157,12 +158,7 @@ async def test_get_charger_status_keyed_by_str_device_gid() -> None:
 
 @pytest.mark.asyncio
 async def test_get_vehicles_returns_empty_when_no_car_connected() -> None:
-    """async_get_vehicles returns {} when device_status has no vehicle block.
-
-    The device_status.json fixture has icon="CarNotConnected" and no vehicle
-    sub-dict on the evChargers entry — Vehicle.from_device returns None for
-    each entry, so the result is an empty dict.
-    """
+    """Status snapshots without a vehicle have no battery readings."""
     payload = _load("device_status.json")
     async with _session() as session:
         client = EmporiaClient(session, _stub_auth())
@@ -173,10 +169,9 @@ async def test_get_vehicles_returns_empty_when_no_car_connected() -> None:
                 payload=payload,
                 headers=_content_length_header(payload),
             )
-            vehicles = await client.async_get_vehicles()
+            status = await client.async_get_charger_status()
 
-    assert isinstance(vehicles, dict)
-    assert vehicles == {}
+    assert status[_DEVICE_GID].vehicle is None
 
 
 # ---------------------------------------------------------------------------
@@ -241,6 +236,7 @@ async def test_set_charger_puts_expected_payload() -> None:
                 headers=_content_length_header({}),
                 callback=_capture_body,
             )
+            client._raw_chargers["42"] = {"deviceGid": 42, "loadGid": 1, "maxChargingRate": 40}
             await client.async_set_charger("42", enabled=True, charge_rate_amps=32)
 
     assert captured.get("chargerOn") is True
@@ -312,6 +308,7 @@ async def test_set_charger_succeeds_with_204_no_content() -> None:
                 status=204,
             )
             # Should complete without raising
+            client._raw_chargers["42"] = {"deviceGid": 42, "loadGid": 1, "maxChargingRate": 40}
             result = await client.async_set_charger("42", enabled=True, charge_rate_amps=32)
 
     assert result is None
@@ -328,7 +325,7 @@ async def test_401_maps_to_autherror() -> None:
     async with _session() as session:
         client = EmporiaClient(session, _stub_auth())
         with aioresponses() as mocked:
-            mocked.get(f"{BASE_URL}/customers/devices/status", status=401)
+            mocked.get(f"{BASE_URL}/customers/devices/status", status=401, repeat=2)
             with pytest.raises(AuthError):
                 await client.async_get_charger_status()
 
@@ -577,14 +574,76 @@ async def test_request_exhausts_retries_raises_connection_error(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
-async def test_request_does_not_retry_auth_error(monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    """A 401 surfaces immediately as AuthError — it is NOT retried."""
+async def test_repeated_401_does_not_trigger_transport_retries(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """Only one refresh on a rejected read, with no transport retries."""
     sleep_mock = AsyncMock(return_value=None)
     monkeypatch.setattr("custom_components.emporia_ev.client.client.asyncio.sleep", sleep_mock)
     async with _session() as session:
         client = EmporiaClient(session, _stub_auth())
         with aioresponses() as mocked:
-            mocked.get(f"{BASE_URL}/customers/devices/status", status=401)
+            mocked.get(f"{BASE_URL}/customers/devices/status", status=401, repeat=2)
             with pytest.raises(AuthError):
                 await client.async_get_charger_status()
     sleep_mock.assert_not_called()  # no retry backoff happened
+
+
+async def test_401_refreshes_cached_token_once_and_uses_new_header(session):
+    from custom_components.emporia_ev.client.auth import COGNITO_URL, EmporiaAuth
+
+    auth = EmporiaAuth(session, refresh_token="fake")
+    client = EmporiaClient(session, auth)
+    url = f"{BASE_URL}/customers/devices/status"
+    with aioresponses() as mocked:
+        for token in ("old", "new"):
+            mocked.post(
+                COGNITO_URL,
+                payload={"AuthenticationResult": {"IdToken": token, "AccessToken": "access"}},
+            )
+        mocked.get(url, status=401)
+        mocked.get(url, payload=_load("device_status.json"))
+        assert _DEVICE_GID in await client.async_get_charger_status()
+        reads = next(calls for (method, _), calls in mocked.requests.items() if method == "GET")
+        assert [c.kwargs["headers"]["authtoken"] for c in reads] == ["old", "new"]
+
+
+@pytest.mark.parametrize("failure", [401, 503, TimeoutError()])
+async def test_writes_never_replayed_on_failure(session, failure):
+    client = EmporiaClient(session, _stub_auth())
+    client._raw_chargers["42"] = {"deviceGid": 42, "loadGid": 1, "maxChargingRate": 40}
+    with aioresponses() as mocked:
+        url = f"{BASE_URL}/devices/evcharger"
+        if isinstance(failure, Exception):
+            mocked.put(url, exception=failure)
+        else:
+            mocked.put(url, status=failure)
+        with pytest.raises(EmporiaError):
+            await client.async_set_charger("42", enabled=False, charge_rate_amps=32)
+        assert sum(map(len, mocked.requests.values())) == 1
+
+
+async def test_offline_flag_beats_retained_object_and_clears_write_cache(session):
+    client = EmporiaClient(session, _stub_auth())
+    payload = _load("device_status.json")
+    with aioresponses() as mocked:
+        url = f"{BASE_URL}/customers/devices/status"
+        mocked.get(url, payload=payload)
+        assert await client.async_get_charger_status()
+        payload["devicesConnected"][0]["connected"] = False
+        mocked.get(url, payload=payload)
+        assert await client.async_get_charger_status() == {}
+        assert client.raw_charger(_DEVICE_GID) is None
+        with pytest.raises(EmporiaError):
+            await client.async_set_charger(_DEVICE_GID, enabled=True, charge_rate_amps=32)
+
+
+async def test_flat_charger_uses_reported_maximum_and_rejects_oversized_put(session):
+    client = EmporiaClient(session, _stub_auth())
+    with aioresponses() as mocked:
+        mocked.get(f"{BASE_URL}/customers/devices/status", payload=_load("device_status.json"))
+        statuses = await client.async_get_charger_status()
+        charger = Charger.from_device(client.raw_charger(_DEVICE_GID))
+        assert charger.max_amps == 40
+        assert statuses[_DEVICE_GID].limits(charger) == (6, 40)
+        with pytest.raises(EmporiaError):
+            await client.async_set_charger(_DEVICE_GID, enabled=True, charge_rate_amps=48)
+        assert all(method != "PUT" for method, _ in mocked.requests)

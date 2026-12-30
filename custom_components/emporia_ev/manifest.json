@@ -2,16 +2,18 @@
   "domain": "emporia_ev",
   "name": "Emporia EV Charger",
   "codeowners": [
-    "@Eunanibus"
+    "@wi-adam"
   ],
   "config_flow": true,
   "dependencies": [
     "auth"
   ],
-  "documentation": "https://github.com/Eunanibus/ha-emporia-ev",
+  "documentation": "https://github.com/wi-adam/ha-emporia-ev",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/Eunanibus/ha-emporia-ev/issues",
-  "requirements": [],
-  "version": "0.1.5"
+  "issue_tracker": "https://github.com/wi-adam/ha-emporia-ev/issues",
+  "requirements": [
+    "pycognito==2024.5.1"
+  ],
+  "version": "0.1.6"
 }

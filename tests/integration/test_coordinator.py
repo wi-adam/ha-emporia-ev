@@ -3,10 +3,10 @@
 Tests cover:
 - First refresh: status dict keyed by charger id, chargers populated.
 - Energy merge: energy_kwh filled from async_get_energy, power_w derived.
-- Energy default: 0.0 when async_get_energy returns nothing for a charger.
+- Energy default: unknown when async_get_energy returns nothing for a charger.
 - Error mapping: AuthError → ConfigEntryAuthFailed,
                   EmporiaConnectionError → UpdateFailed,
-                  RateLimitError → keeps last data + backs off.
+                  RateLimitError → unavailable + backs off.
 - Adaptive interval: idle 30 s after first non-charging poll; charging → 15 s
   immediately; one more non-charging poll HOLDS at 15 s (hysteresis N=2);
   second non-charging → back to 30 s.
@@ -201,18 +201,18 @@ async def test_energy_merge_sets_energy_kwh_and_power_w(
     assert coordinator.data["chg-1"].power_w == 0.5 * 60 * 1000  # 30 000.0 W
 
 
-async def test_energy_defaults_to_zero_when_missing(
+async def test_energy_unknown_when_missing(
     hass: HomeAssistant,
     mock_client,
     mock_config_entry,
 ) -> None:
-    """If async_get_energy does not include a charger id, energy_kwh stays 0.0."""
+    """If async_get_energy does not include a charger id, energy stays unknown."""
     mock_client.async_get_energy.return_value = {}
 
     coordinator = await _make_coordinator(hass, mock_config_entry, mock_client)
 
-    assert coordinator.data["chg-1"].energy_kwh == 0.0
-    assert coordinator.data["chg-1"].power_w == 0.0
+    assert coordinator.data["chg-1"].energy_kwh is None
+    assert coordinator.data["chg-1"].power_w is None
 
 
 # ---------------------------------------------------------------------------
@@ -313,20 +313,17 @@ async def test_failure_counter_resets_on_success(
         await coordinator._async_update_data()
 
 
-async def test_rate_limit_keeps_last_data_and_backs_off(
-    hass: HomeAssistant,
-    mock_client,
-    mock_config_entry,
-) -> None:
-    """RateLimitError preserves prior data and sets update_interval to retry_after."""
+async def test_rate_limit_unavailable_until_recovered(hass, mock_client, mock_config_entry):
     coordinator = await _make_coordinator(hass, mock_config_entry, mock_client)
-    prior = coordinator.data
-
     mock_client.async_get_charger_status.side_effect = RateLimitError(retry_after=90)
-    result = await coordinator._async_update_data()
-
-    assert result == prior
+    for _ in range(12):
+        await coordinator.async_refresh()
+        assert not coordinator.last_update_success
     assert coordinator.update_interval == timedelta(seconds=90)
+    mock_client.async_get_charger_status.side_effect = None
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
+    assert coordinator.update_interval == timedelta(seconds=30)
 
 
 # ---------------------------------------------------------------------------
@@ -383,8 +380,8 @@ async def test_adaptive_disabled_pins_idle_interval(
 
     from custom_components.emporia_ev.const import (
         CONF_ADAPTIVE,
+        CONF_ALLOW_CONTROL,
         CONF_CHARGING_INTERVAL,
-        CONF_DEFAULT_AMPS,
         CONF_IDLE_INTERVAL,
         DOMAIN,
     )
@@ -398,7 +395,7 @@ async def test_adaptive_disabled_pins_idle_interval(
             CONF_IDLE_INTERVAL: 30,
             CONF_CHARGING_INTERVAL: 15,
             CONF_ADAPTIVE: False,
-            CONF_DEFAULT_AMPS: 32,
+            CONF_ALLOW_CONTROL: True,
         },
     )
     coordinator = await _make_coordinator(hass, no_adaptive_entry, mock_client)

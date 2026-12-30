@@ -27,11 +27,19 @@ async def async_setup_entry(
             EmporiaEnergySensor(coordinator, charger_id),
             EmporiaStatusSensor(coordinator, charger_id),
         ]
-        if charger_id in coordinator.vehicles:
-            entities.append(EmporiaVehicleBatterySensor(coordinator, charger_id))
         return entities
 
     async_setup_charger_platform(coordinator, async_add_entities, build)
+    linked: set[str] = set()
+
+    def add_batteries() -> None:
+        for cid in coordinator.vehicles.keys() - linked:
+            if cid in coordinator.chargers:
+                async_add_entities([EmporiaVehicleBatterySensor(coordinator, cid)])
+                linked.add(cid)
+
+    add_batteries()
+    entry.async_on_unload(coordinator.async_add_listener(add_batteries))
 
 
 class EmporiaPowerSensor(EmporiaBaseEntity, SensorEntity):
@@ -97,15 +105,13 @@ class EmporiaStatusSensor(EmporiaBaseEntity, SensorEntity):
         if status is None:
             return None
         state = status.charging_state
-        return state if state in STATUS_OPTIONS else "error"
+        return state if state in STATUS_OPTIONS else None
 
 
 class EmporiaVehicleBatterySensor(EmporiaBaseEntity, SensorEntity):
     """Linked-vehicle battery percentage (created only when a vehicle is present).
 
-    This entity is only instantiated when coordinator.vehicles contains the
-    charger's ID at setup time. The available property also guards against
-    the vehicle disappearing after initial setup.
+    Created on first appearance and marked unavailable while the vehicle is absent.
     """
 
     _attr_translation_key = KEY_VEHICLE_BATTERY

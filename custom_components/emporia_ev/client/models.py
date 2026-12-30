@@ -30,7 +30,6 @@ STATE_ERROR = "error"
 # ---------------------------------------------------------------------------
 
 _DEFAULT_MIN_AMPS: int = 6
-_DEFAULT_MAX_AMPS: int = 48
 
 
 # ---------------------------------------------------------------------------
@@ -47,22 +46,26 @@ def _device_name(device: dict[str, Any]) -> str:
     return props.get("deviceName") or device.get("model") or _device_id(device)
 
 
-def _derive_charging_state(evc: dict[str, Any]) -> str:
-    """Derive the human-readable charging state from a flat evCharger status dict.
+def _whole_number(value: Any) -> int | None:
+    """Accept whole amps only. Invalid limits must never grant capability."""
+    if isinstance(value, str) and value.isdecimal() and len(value) <= 3:
+        value = int(value)
+    return value if type(value) is int and value >= 0 else None
 
-    Decision logic (in priority order):
-    1. Any non-null faultText → STATE_ERROR.
-    2. icon == "CarNotConnected" → STATE_NOT_PLUGGED_IN.
-    3. chargerOn=True AND chargingRate>0 → STATE_CHARGING.
-    4. Otherwise → STATE_PLUGGED_IN_IDLE (car connected but not drawing power).
-    """
+
+def _derive_charging_state(evc: dict[str, Any]) -> str | None:
+    """A configured charge rate is a setpoint, never proof of power flow."""
     if evc.get("faultText"):
         return STATE_ERROR
     if evc.get("icon") == "CarNotConnected":
         return STATE_NOT_PLUGGED_IN
-    if evc.get("chargerOn") and int(evc.get("chargingRate", 0) or 0) > 0:
+    if evc.get("chargerOn") is False:
+        return STATE_PLUGGED_IN_IDLE
+    if evc.get("status") in ("Standby", "Ready") or evc.get("icon") == "Ready":
+        return STATE_PLUGGED_IN_IDLE
+    if evc.get("chargerOn") is True and "Charging" in (evc.get("status"), evc.get("icon")):
         return STATE_CHARGING
-    return STATE_PLUGGED_IN_IDLE
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -82,7 +85,7 @@ class Charger:
     name: str
     model: str
     serial: str
-    max_amps: int
+    max_amps: int | None
     min_amps: int
 
     @classmethod
@@ -95,7 +98,7 @@ class Charger:
         Returns:
             A frozen Charger instance.
         """
-        evc = device.get("evCharger") or {}
+        evc = device.get("evCharger") or device
         raw_max = evc.get("maxChargingRate")
         raw_min = evc.get("minChargingRate")  # not observed in API; future-proof
         return cls(
@@ -103,8 +106,8 @@ class Charger:
             name=_device_name(device),
             model=str(device.get("model") or ""),
             serial=str(device.get("manufacturerDeviceId") or device["deviceGid"]),
-            max_amps=int(raw_max) if raw_max is not None else _DEFAULT_MAX_AMPS,
-            min_amps=int(raw_min) if raw_min is not None else _DEFAULT_MIN_AMPS,
+            max_amps=_whole_number(raw_max),
+            min_amps=_DEFAULT_MIN_AMPS if raw_min is None else (_whole_number(raw_min) or 0),
         )
 
 
@@ -115,17 +118,28 @@ class ChargerStatus:
     Parsed from a FLAT entry in the ``evChargers[]`` list of
     ``GET customers/devices/status`` (``device_status.json`` fixture).
 
-    Note: ``power_w`` and ``energy_kwh`` are NOT in the status payload.
-    They are always 0.0 here; the coordinator (Task 9) fills them from the
-    ``getDeviceListUsages`` endpoint.
+    Power and energy stay unknown until a usage sample arrives.
     """
 
-    enabled: bool
-    charging_state: str
-    power_w: float
-    energy_kwh: float
-    plugged_in: bool
-    charge_rate_amps: int
+    enabled: bool | None
+    charging_state: str | None
+    power_w: float | None
+    energy_kwh: float | None
+    plugged_in: bool | None
+    charge_rate_amps: int | None
+    max_amps: int | None = None
+    min_amps: int = _DEFAULT_MIN_AMPS
+    vehicle: Vehicle | None = None
+
+    def limits(self, charger: Charger) -> tuple[int, int] | None:
+        """Intersect the live limits with discovery and the supported range."""
+        if not self.max_amps or not self.min_amps or not charger.min_amps:
+            return None
+        low = max(_DEFAULT_MIN_AMPS, self.min_amps, charger.min_amps)
+        high = min(
+            48, self.max_amps, charger.max_amps if charger.max_amps is not None else self.max_amps
+        )
+        return (low, high) if low <= high else None
 
     @classmethod
     def from_evcharger(cls, evc: dict[str, Any]) -> ChargerStatus:
@@ -137,15 +151,19 @@ class ChargerStatus:
 
         Returns:
             A frozen ChargerStatus instance with ``power_w`` and
-            ``energy_kwh`` set to 0.0 (filled later by the coordinator).
+            ``energy_kwh`` unknown until the coordinator receives usage.
         """
+        enabled = evc.get("chargerOn")
         return cls(
-            enabled=bool(evc.get("chargerOn", False)),
+            enabled=enabled if isinstance(enabled, bool) else None,
             charging_state=_derive_charging_state(evc),
-            power_w=0.0,
-            energy_kwh=0.0,
-            plugged_in=evc.get("icon") != "CarNotConnected",
-            charge_rate_amps=int(evc.get("chargingRate", 0) or 0),
+            power_w=None,
+            energy_kwh=None,
+            plugged_in=evc["icon"] != "CarNotConnected" if evc.get("icon") else None,
+            charge_rate_amps=_whole_number(evc.get("chargingRate")),
+            max_amps=_whole_number(evc.get("maxChargingRate")),
+            min_amps=_whole_number(evc.get("minChargingRate", _DEFAULT_MIN_AMPS)) or 0,
+            vehicle=Vehicle.from_device(evc),
         )
 
 
@@ -181,11 +199,11 @@ class Vehicle:
         car connected and reconcile before relying on vehicle battery data.
         """
         vehicle = device.get("vehicle")
-        if not vehicle:
+        if not isinstance(vehicle, dict) or not vehicle:
             return None
-        battery = vehicle.get("batteryLevel")
+        battery = _whole_number(vehicle.get("batteryLevel"))
         status = vehicle.get("chargingStatus")
         return cls(
-            battery_pct=int(battery) if battery is not None else None,
+            battery_pct=battery if battery is not None and battery <= 100 else None,
             charging_state=str(status).lower() if status is not None else None,
         )

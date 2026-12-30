@@ -7,13 +7,15 @@ relaxes back to the idle cadence after RELAX_AFTER_N non-charging polls.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 from datetime import UTC, datetime, timedelta
 import logging
+import time
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .client import (
@@ -28,6 +30,7 @@ from .client import (
 )
 from .const import (
     CONF_ADAPTIVE,
+    CONF_ALLOW_CONTROL,
     CONF_CHARGING_INTERVAL,
     CONF_IDLE_INTERVAL,
     DEFAULT_ADAPTIVE,
@@ -37,6 +40,7 @@ from .const import (
     MAX_TRANSIENT_FAILURES,
     RELAX_AFTER_N,
 )
+from .optimistic import PendingCommand, Settings
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -61,6 +65,12 @@ class EmporiaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ChargerStatus
         entry: ConfigEntry,
     ) -> None:
         self.client = client
+        # Every status read replaces the account-wide raw snapshot used by PUT.
+        # Serialize reads and commands so a poll cannot swap it mid-command.
+        self._lock = asyncio.Lock()
+        self.pending: dict[str, PendingCommand] = {}
+        self._uncertain: set[str] = set()
+        self.allow_control = entry.options.get(CONF_ALLOW_CONTROL) is True
         self.entry = entry
         self.chargers: dict[str, Charger] = {}
         self.vehicles: dict[str, Vehicle] = {}
@@ -95,8 +105,68 @@ class EmporiaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ChargerStatus
     # Core update
     # ------------------------------------------------------------------
 
+    async def async_command(
+        self, cid: str, *, enabled: bool | None = None, amps: int | None = None
+    ) -> None:
+        """Read current limits, compose both fields and publish only after success."""
+        if not self.allow_control:
+            raise HomeAssistantError("Enable charger controls in the integration options first")
+        if (enabled is None) == (amps is None):
+            raise HomeAssistantError("Change one charger setting at a time")
+        async with self._lock:
+            if (
+                not self.last_update_success
+                or not self.data
+                or cid not in self.data
+                or cid not in self.chargers
+                or self.entry.options.get(CONF_ALLOW_CONTROL) is not True
+            ):
+                raise HomeAssistantError("Charger is unavailable")
+            if cid in self._uncertain and enabled is not False:
+                raise HomeAssistantError("Previous write failed. Wait for a successful poll")
+            try:
+                live = (await self.client.async_get_charger_status()).get(cid)
+                if live is None or live.enabled is None or live.charge_rate_amps is None:
+                    raise HomeAssistantError("Missing current charger settings")
+                limits = live.limits(self.chargers[cid])
+                observed = Settings(live.enabled, live.charge_rate_amps)
+                command = self.pending.get(cid)
+                if (
+                    amps is not None
+                    and observed.enabled
+                    and self.data[cid].enabled is not True
+                    and command is None
+                ):
+                    raise HomeAssistantError("Charger was enabled externally. Wait for a new poll")
+                if command and command.target != observed:
+                    target = command.merge(observed, enabled=enabled, amps=amps)
+                else:
+                    target = Settings(
+                        enabled if enabled is not None else observed.enabled,
+                        amps if amps is not None else observed.amps,
+                    )
+                if not limits or not limits[0] <= target.amps <= limits[1]:
+                    raise HomeAssistantError("Charge rate outside verified limits")
+                if live.charging_state == "error" and target.enabled:
+                    raise HomeAssistantError("Charger reports a fault")
+                # Cancellation and transport errors may occur after delivery.
+                self._uncertain.add(cid)
+                await self.client.async_set_charger(
+                    cid, enabled=target.enabled, charge_rate_amps=target.amps
+                )
+            except EmporiaError as err:
+                raise HomeAssistantError(f"Emporia command failed: {err}") from err
+            self._uncertain.discard(cid)
+            self.pending[cid] = PendingCommand(observed, target, time.monotonic())
+            self.async_update_listeners()
+
     async def _async_update_data(self) -> dict[str, ChargerStatus]:
-        """Fetch status + energy, merge them, apply adaptive interval."""
+        """Fetch a coherent snapshot shared by sensors and both controls."""
+        async with self._lock:
+            return await self._async_poll()
+
+    async def _async_poll(self) -> dict[str, ChargerStatus]:
+        status: dict[str, ChargerStatus] | None = None
         try:
             if not self.chargers:
                 await self._async_refresh_chargers()
@@ -113,33 +183,56 @@ class EmporiaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ChargerStatus
                 # from the UI, with no entity to read it (GitHub issue #1).
                 self._add_status_only_chargers(status)
 
-            # Fetch energy for the 1-min bucket and merge into status objects.
-            energy: dict[str, float] = await self.client.async_get_energy(
-                list(status.keys()),
-                instant=_utcnow_iso(),
+            energy = (
+                await self.client.async_get_energy(list(status), instant=_utcnow_iso())
+                if status
+                else {}
             )
             merged: dict[str, ChargerStatus] = {}
             for cid, cs in status.items():
-                kwh = energy.get(cid, 0.0)
-                # Power = average watts over the 1-minute window.
-                # kWh → kW: multiply by 60 (min⁻¹ → h⁻¹); kW → W: multiply by 1000.
-                # Round to a whole watt so tiny float differences between polls
-                # don't register as state changes (which would spam the logbook).
+                kwh = energy.get(cid)
+                power = round(kwh * 60000) if kwh is not None else None
+                state = cs.charging_state
+                if cs.enabled and cs.plugged_in and state in (None, "charging"):
+                    if power is None:
+                        state = None
+                    elif power == 0:
+                        state = "plugged_in_idle"
+                    else:
+                        state = "charging"
                 merged[cid] = dataclasses.replace(
                     cs,
-                    energy_kwh=round(kwh, 4),
-                    power_w=round(kwh * 60 * 1000),
+                    charging_state=state,
+                    energy_kwh=round(kwh, 4) if kwh is not None else None,
+                    power_w=power,
                 )
+            self.vehicles = {
+                cid: cs.vehicle for cid, cs in status.items() if cs.vehicle is not None
+            }
+            for cid, command in list(self.pending.items()):
+                current = status.get(cid)
+                limits = current.limits(self.chargers[cid]) if current else None
+                if (
+                    current is None
+                    or command.expired
+                    or not limits
+                    or not limits[0] <= command.target.amps <= limits[1]
+                    or current.charging_state == "error"
+                    or (command.previous.enabled and command.target.enabled and not current.enabled)
+                    or (
+                        current.enabled == command.target.enabled
+                        and current.charge_rate_amps == command.target.amps
+                    )
+                ):
+                    del self.pending[cid]
+            self._uncertain.clear()
 
         except AuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except RateLimitError as err:
             retry_after = err.retry_after or self._idle_interval
             self.update_interval = timedelta(seconds=max(retry_after, self._idle_interval))
-            _LOGGER.debug("Rate limited; backing off %s s", retry_after)
-            if self.data is not None:
-                return self.data
-            raise UpdateFailed("Rate limited before first data") from err
+            raise UpdateFailed(f"Emporia rate limited requests for {retry_after} s") from err
         except (EmporiaConnectionError, EmporiaError) as err:
             # Tolerate transient connection blips (e.g. flaky container DNS):
             # keep the last-known data so entities stay available rather than
@@ -147,7 +240,12 @@ class EmporiaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ChargerStatus
             # log with state changes that aren't real. Only surface UpdateFailed
             # once failures are sustained (or we have no prior data to fall back on).
             self._consecutive_failures += 1
-            if self.data is not None and self._consecutive_failures < MAX_TRANSIENT_FAILURES:
+            if (
+                self.data is not None
+                and self.last_update_success
+                and (status is None or status.keys() == self.data.keys())
+                and self._consecutive_failures < MAX_TRANSIENT_FAILURES
+            ):
                 _LOGGER.debug(
                     "Transient fetch failure %s/%s; keeping last-known data: %s",
                     self._consecutive_failures,
@@ -159,6 +257,11 @@ class EmporiaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ChargerStatus
 
         # Successful cycle — reset the transient-failure counter.
         self._consecutive_failures = 0
+        if self.update_interval not in (
+            timedelta(seconds=self._idle_interval),
+            timedelta(seconds=self._charging_interval),
+        ):
+            self.update_interval = timedelta(seconds=self._idle_interval)
         self._apply_adaptive_interval(merged)
         return merged
 
@@ -167,7 +270,7 @@ class EmporiaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ChargerStatus
     # ------------------------------------------------------------------
 
     async def _async_refresh_chargers(self) -> None:
-        """Refresh device list and vehicles from the API.
+        """Refresh device list from the API.
 
         Logs a warning when the account exposes no EV chargers. Without it, an
         empty device list looks identical to a healthy setup — the entry loads,
@@ -183,16 +286,14 @@ class EmporiaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ChargerStatus
             if not self._warned_no_chargers:
                 self._warned_no_chargers = True
                 _LOGGER.warning(
-                    "Emporia account %s reports no EV chargers; no entities will be created. "
+                    "Emporia account reports no EV chargers; no entities will be created. "
                     "If you do own an Emporia EV charger, please report this with debug logs "
                     "enabled for %s",
-                    self.client.account_id,
                     DOMAIN,
                 )
         else:
             # Reset so a later disappearance is reported again.
             self._warned_no_chargers = False
-        self.vehicles = await self.client.async_get_vehicles()
 
     def _add_status_only_chargers(self, status: dict[str, ChargerStatus]) -> None:
         """Create identities for chargers seen in status but not in the device list.
@@ -209,10 +310,9 @@ class EmporiaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ChargerStatus
             raw = self.client.raw_charger(cid) or {"deviceGid": cid}
             self.chargers[cid] = Charger.from_device(raw)
             _LOGGER.warning(
-                "Charger %s is reported by the status endpoint but missing from the "
+                "Charger is reported by the status endpoint but missing from the "
                 "device list; creating entities from status data only. Device name and "
                 "model may be incomplete.",
-                cid,
             )
 
     def _apply_adaptive_interval(self, status: dict[str, ChargerStatus]) -> None:

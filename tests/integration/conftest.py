@@ -11,8 +11,8 @@ import custom_components as _cc_pkg
 from custom_components.emporia_ev.client import Charger, ChargerStatus
 from custom_components.emporia_ev.const import (
     CONF_ADAPTIVE,
+    CONF_ALLOW_CONTROL,
     CONF_CHARGING_INTERVAL,
-    CONF_DEFAULT_AMPS,
     CONF_IDLE_INTERVAL,
     DOMAIN,
 )
@@ -66,6 +66,7 @@ def make_status(
         energy_kwh=energy_kwh,
         plugged_in=plugged_in,
         charge_rate_amps=charge_rate_amps,
+        max_amps=48,
     )
 
 
@@ -77,7 +78,6 @@ def mock_client() -> MagicMock:
     client.authenticate = AsyncMock(return_value=None)
     client.async_get_chargers = AsyncMock(return_value=[make_charger()])
     client.async_get_charger_status = AsyncMock(return_value={"chg-1": make_status()})
-    client.async_get_vehicles = AsyncMock(return_value={})
     client.async_get_energy = AsyncMock(return_value={"chg-1": 0.0})
     client.async_set_charger = AsyncMock(return_value=None)
     # raw_charger is SYNC on the real client and returns dict | None. Without an
@@ -104,7 +104,7 @@ def mock_config_entry() -> MockConfigEntry:
             CONF_IDLE_INTERVAL: 30,
             CONF_CHARGING_INTERVAL: 15,
             CONF_ADAPTIVE: True,
-            CONF_DEFAULT_AMPS: 32,
+            CONF_ALLOW_CONTROL: True,
         },
     )
 
@@ -127,6 +127,6 @@ def social_config_entry() -> MockConfigEntry:
             CONF_IDLE_INTERVAL: 30,
             CONF_CHARGING_INTERVAL: 15,
             CONF_ADAPTIVE: True,
-            CONF_DEFAULT_AMPS: 32,
+            CONF_ALLOW_CONTROL: True,
         },
     )

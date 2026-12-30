@@ -4,19 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "emporia-ev"
-version = "0.1.0"
+version = "0.1.6"
 description = "Home Assistant custom integration for the Emporia EV charger (async, cloud-polling)."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
 authors = [{ name = "Eunanibus" }]
 dependencies = [
-  # Runtime deps of the BUNDLED client library. NOT declared in manifest.json
-  # (which stays requirements: []); HA already ships aiohttp + pycognito, and
-  # the client is bundled, not PyPI-installed. Listed here only so the dev venv
-  # and CI can import the client for tests.
   "aiohttp>=3.9",
-  "pycognito>=2024.5",
+  "pycognito==2024.5.1",
 ]
 
 [project.optional-dependencies]
@@ -25,14 +21,16 @@ dev = [
   "mypy>=1.11",
   "pytest>=8",
   "pytest-asyncio>=0.23",
-  "pytest-homeassistant-custom-component>=0.13",
+  "pytest-homeassistant-custom-component==0.13.375",
+  # Match the Bluetooth API used by that test harness's global fixtures.
+  "habluetooth==7.1.2",
   "aioresponses>=0.7",
-  "homeassistant>=2024.8",
+  "homeassistant==2026.10.4",
 ]
 
 [project.urls]
-"Homepage" = "https://github.com/Eunanibus/ha-emporia-ev"
-"Issue Tracker" = "https://github.com/Eunanibus/ha-emporia-ev/issues"
+"Homepage" = "https://github.com/wi-adam/ha-emporia-ev"
+"Issue Tracker" = "https://github.com/wi-adam/ha-emporia-ev/issues"
 
 [tool.setuptools]
 packages = ["custom_components.emporia_ev", "custom_components.emporia_ev.client"]
